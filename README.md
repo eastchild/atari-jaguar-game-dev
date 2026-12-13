@@ -15,16 +15,17 @@ Jerry. Programs that run fine in MAME, BigPEmu or Virtual Jaguar often hang or g
 console, because the emulators ignore access-size rules and hardware bugs. This skill collects
 what an assistant needs to write Jaguar code that works on the real machine.
 
-The whole skill is [SKILL.md](SKILL.md). It targets bare-metal development with JagStudio's
-assembler and linker (no Raptor or U235 engine).
+The skill is [SKILL.md](SKILL.md), plus [performance.md](performance.md) for speed on the console
+and [testing.md](testing.md) for testing and debugging. It targets bare-metal development with
+JagStudio's assembler and linker (no Raptor or U235 engine).
 
 ## What the skill covers
 
 - **Hardware**: 68000, GPU and Blitter (Tom), DSP (Jerry), Object Processor, memory map, bus
   priorities
 - **Real hardware rules**: long-only 68000 accesses to GPU/DSP memory and registers (no `clr.l`,
-  no `-(an)`), registers never to write, RISC processors never stopped from outside, OLP written
-  by the GPU, mandatory object list structure
+  no `-(an)`), registers never to write, RISC processors stopped at boot and never from outside
+  afterwards, OLP written by the GPU, mandatory object list structure
 - **Hardware bugs and workarounds**: GPU/DSP scoreboard, divide and external-write bugs, Blitter
   and Object Processor bugs (from Atari's "Hardware Bugs & Warnings")
 - **Toolchain**: rmac/rln pitfalls, cartridge layout (`Univ.bin`, entry at $802000), build script
@@ -44,18 +45,13 @@ assembler and linker (no Raptor or U235 engine).
   console speed, 68000 profiling by sampling), Virtual Jaguar, SkunkBoard, diagnostic ROMs, audio
   checks without listening
 
-## Hardware overview
+## Why it exists
 
-| Unit | Role | Clock | Local RAM |
-|------|------|-------|-----------|
-| **68000** | game logic, system control | 13.295 MHz | none |
-| **GPU** (Tom) | 32-bit RISC: rendering, heavy computation | 26.59 MHz | 4 KB ($F03000-$F03FFF) |
-| **DSP** (Jerry) | 32-bit RISC: audio, extra computation | 26.59 MHz | 8 KB ($F1B000-$F1CFFF) |
-| **Object Processor** (Tom) | builds each display line from an object list | video clock | none |
-| **Blitter** (Tom) | copies, fills, lines, rotation, Gouraud/Z shading | | none |
-
-All units share 2 MB of 64-bit main RAM ($000000-$1FFFFF). Cartridge ROM sits at
-$800000-$DFFFFF, with the program starting at $802000 after the 8 KB security header.
+MAME, BigPEmu and Virtual Jaguar accept code that the console rejects: word accesses to GPU/DSP
+memory, a DSP left running by the boot ROM, an object list written at the wrong time, a RISC
+polling loop that starves the 68000. Such a ROM runs in every emulator and shows a black screen
+on the console, or runs at half speed there. SKILL.md lists these rules with their source
+(documentation or hardware test).
 
 ## Installation
 
@@ -68,10 +64,11 @@ git clone https://github.com/eastchild/atari-jaguar-game-dev.git
 **Claude Code**: copy (or link) the folder into your skills directory, so that the file ends up
 at `~/.claude/skills/atari-jaguar-game-dev/SKILL.md` (personal) or
 `.claude/skills/atari-jaguar-game-dev/SKILL.md` inside a project. Claude loads it when you work on
-Jaguar code.
+Jaguar code, and reads `performance.md` or `testing.md` when it optimises, tests or debugs.
 
-**Other assistants**: give `SKILL.md` to the assistant as context (system prompt, rules file or
-attached document).
+**Other assistants**: give `SKILL.md` (plus `performance.md` / `testing.md` when needed) to the
+assistant as context
+(system prompt, rules file or attached document).
 
 ## Prerequisites for Jaguar development
 
@@ -86,44 +83,6 @@ attached document).
 3. **Real hardware** to validate: a Jaguar console with a SkunkBoard or a flash cartridge. An
    emulator alone does not prove that a ROM works.
 4. **Python 3.10+** for build scripts (assembling the cartridge image).
-
-## Key rules at a glance
-
-These are the mistakes that most often give a ROM that works in emulators but shows a black screen
-on the console. SKILL.md explains each one.
-
-- The 68000 reads and writes GPU/DSP local RAM and GPU/DSP/Blitter registers with `move.l` only.
-  No `move.w`/`move.b`, no `clr.l`, no `move.l ...,-(an)`.
-- GPU/DSP code uses `load`/`store` (32-bit) only in its own local RAM.
-- Never write MEMCON1/2, CLK1-3 or the video timing registers set by the boot ROM; never write 0
-  to VMODE.
-- Never stop the GPU or DSP by writing 0 to G_CTRL/D_CTRL from the 68000: ask it to stop itself.
-- Every object list starts with two branch objects, VDE = $FFFF; bitmap objects are 16-byte
-  aligned, scaled bitmaps 32-byte aligned; OLP is written by the GPU.
-- `jr`/`jump` only work in GPU/DSP local RAM; mind the documented scoreboard and divide bugs.
-- Audio is muted after reset: keep bit 8 set on every JOYSTICK write.
-- rmac evaluates expressions left to right, with no operator precedence: `10+20*3` is 90. Write
-  `10+(20*3)`.
-
-And the ones that make a ROM much slower on the console than in an emulator:
-
-- A GPU/DSP instruction that reads the result of the previous one waits a cycle; so does a
-  conditional jump right after the instruction that set the flags. Interleave two independent
-  computations in hot loops: naive code runs at about half speed, scheduled code at two thirds.
-- Emulators model neither these wait states nor bus contention: measure speed on the console or
-  in JagMCP. A ROM at full speed in MAME can run at half speed on the console.
-- On the console a 68000 instruction costs about its bus accesses (~40 ticks on average, about
-  11k instructions per frame instead of the ~21k MAME runs): fewer instruction and data words
-  beat fewer cycles, and whole loops move well to the GPU or the DSP.
-
-```assembly
-; dependency chain: three wait states          ; scheduled: none
-        shlq    #24,r2                         ;       and     r9,r2      ; r9 = $FF
-        shrq    #24,r2                         ;       addqt   #4,r14     ; independent work
-        cmp     r2,r1                          ;       cmp     r2,r1
-        jr      eq,.x                          ;       addqt   #2,r5      ; flags untouched
-                                               ;       jr      eq,.x
-```
 
 ## Documentation used
 
@@ -173,5 +132,4 @@ emulators and on a real console.
 
 ---
 
-*Last updated: 2026-10-17*
 *Compatible with any LLM*
