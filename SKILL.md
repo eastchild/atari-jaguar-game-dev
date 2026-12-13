@@ -1,6 +1,6 @@
 ---
 name: atari-jaguar-game-dev
-description: Generic Atari Jaguar game development skill for bare-metal assembly (no Raptor/U235). Covers the hardware (68000, GPU/Tom, DSP/Jerry, Object Processor, Blitter), the memory map, the JagStudio toolchain (rmac/rln), cartridge layout and boot, the rules the real console enforces but emulators do not (long-only accesses to GPU/DSP memory, registers never to touch, RISC processors never stopped from outside, OLP written by the GPU, object list structure and alignment), the documented GPU/DSP/Blitter/OP hardware bugs and their workarounds, GPU/DSP pipeline scheduling (wait states, interleaving, offline estimation from MAME traces), audio on the DSP, joypad, cartridge EEPROM saves, Atari's game standards, measuring performance on the console (emulators model no bus contention), and testing with MAME (traces, picture-by-picture regression tests), JagMCP (cycle-faithful: speed and 68000 profiles), Virtual Jaguar and real hardware (SkunkBoard, diagnostic ROMs). Use before writing or changing Jaguar 68000, GPU, DSP or Blitter code, building a cartridge, optimising a hot loop, or debugging a ROM that works in an emulator but not on the console or runs slower there.
+description: Generic Atari Jaguar game development skill for bare-metal assembly (no Raptor/U235). Covers the hardware (68000, GPU/Tom, DSP/Jerry, Object Processor, Blitter), the memory map, the JagStudio toolchain (rmac/rln), cartridge layout and boot, the rules the real console enforces but emulators do not, the documented hardware bugs and their workarounds, GPU/DSP pipeline scheduling, DSP audio, joypad, EEPROM saves, Atari's game standards, measuring performance on the console, and testing with MAME, JagMCP, Virtual Jaguar and real hardware. Use before writing or changing Jaguar 68000, GPU, DSP or Blitter code, building a cartridge, optimising a hot loop, or debugging a ROM that works in an emulator but not on the console or runs slower there.
 ---
 
 # Atari Jaguar Game Development Guide
@@ -70,9 +70,13 @@ window.
    boot ROM sets them. **Never write 0 to VMODE** (video off) and never turn the OP off: to blank
    the screen, point the list at a stop object. Yours: HDB1/2, HDE, VDB, VDE, VI, VMODE (non-zero),
    BG, BORD1/2, OLP, PIT0/1, INT1/2.
-4. **Never stop the GPU or DSP from outside**: writing 0 to G_CTRL/D_CTRL from the 68000 is
-   unreliable (hardware bug); only a RISC may clear its own GO bit. To stop one, set a semaphore in
-   its local RAM (and interrupt it); its code then stops itself. Always 0: DMAEN in G_FLAGS/D_FLAGS
+4. **Stopping a RISC**: AT BOOT, stop both from the 68000 before anything else (`move.l #0,D_CTRL`,
+   `move.l #0,G_CTRL`, a few `nop`, then D_FLAGS/G_FLAGS = 0): the boot ROM leaves the DSP running
+   through main RAM, and skipping this gave a black screen on the console while every emulator
+   still ran the game (JagMCP shows the DSP executing at $0000+ at the cartridge entry). Atari's
+   and JagStudio's startup code do it. LATER, to stop your own running code, do not write 0 from
+   outside (SoftRef: "only the GPU should turn off the GPU"; clearing GO corrupts the PC): set a
+   semaphore in its local RAM (and interrupt it); its code then stops itself. Always 0: DMAEN in G_FLAGS/D_FLAGS
    (the DSP hangs), BUS_HOG in G_CTRL/D_CTRL, BUSHI in B_CMD (nothing may outrank the OP: black
    stripes).
 5. A 68000 `move.l` to **main RAM** is two bus writes: a RISC can read it half-written. Keep
@@ -109,6 +113,8 @@ window.
 - Local labels `.l .w .s .b .x .p` clash with size suffixes (errors such as "undefined RISC
   register" or "syntax error; expected symbol" far from the cause): use `.lp`, `.wt`, `.pos`...
 - `move.w #$99c5,dN` may be "out of range": use `move.l`.
+- `TABLE(pc,d0.w)` has an 8-bit displacement (-128..+127, a 68000 limit): a table farther away
+  fails to assemble; use `lea TABLE(pc),a0` / `move.b (a0,d0.w),d0`.
 - `.if`/`.else`/`.endif`; defaults: `.if ^^defined FLAG` / `.else` / `FLAG equ 0` / `.endif`;
   `-dFLAG=1` on the command line. `.if X = 0` is not accepted: use `.if X` / `.else`.
 - Sections: `.gpu` / `.dsp` + `.org $F03000` / `$F1B000`, back with `.68000`. Assemble RISC code
@@ -130,9 +136,17 @@ ROM = 4 MB (or 2/6 MB) of $FF: `Univ.bin` at offset 0, entry code at $802000. A 
 there copies the program to RAM and jumps to it; data can stay in ROM:
 
 ```assembly
-; boot stub, linked at $802000 (rln -a 802000 x x)
+; boot stub, linked at $802000 (rln -a 802000 x x), must fit in $100 bytes
 boot:   move.w  #$2700,sr
         lea     $3ff0,a7
+        move.l  #0,D_CTRL           ; stop both RISCs BEFORE filling RAM (rule 4):
+        move.l  #0,G_CTRL           ; the boot ROM leaves the DSP running through main RAM
+        nop
+        nop
+        nop
+        nop
+        move.l  #0,D_FLAGS
+        move.l  #0,G_FLAGS
         lea     $802100,a0          ; program image in ROM
         lea     $4000,a1            ; runs from RAM
         move.l  img_size(pc),d0
@@ -150,7 +164,9 @@ img_size: dc.l  0                  ; patched by the build script
 # rln -z -n -m -a 4000 a00000 x -o build/main.bin build/main.o   (text at $4000, data at $A00000)
 rom = bytearray(b'\xff' * 0x400000)
 rom[0:len(univ)] = univ                        # $800000: header
-rom[0x2000:0x2000 + len(boot)] = boot          # $802000: stub (img_size in its last long)
+assert len(boot) <= 0x100 and text_len > 0     # stub overlaps the program / copy loop never ends
+rom[0x2000:0x2000 + len(boot)] = boot          # $802000: stub
+rom[0x2000 + len(boot) - 4:0x2000 + len(boot)] = text_len.to_bytes(4, 'big')  # img_size
 rom[0x2100:0x2100 + text_len] = img[:text_len] # $802100: program, copied to $4000
 rom[0xA00000 - 0x800000:...] = img[text_len:]  # data read in place from ROM
 ```
@@ -163,6 +179,18 @@ NTSC and PAL must work from the same cartridge (read CONFIG bit 4 at boot).
 ```assembly
 start:  move.w  #$2700,sr
         lea     STACK,a7
+        ; 0. stop both RISCs FIRST: the boot ROM leaves the DSP RUNNING (it executes main
+        ;    RAM from $0000 on at the cartridge entry) and would run into your RAM and code
+        ;    as you fill it (real console: black screen). Atari's / JagStudio's startup does this.
+        ;    The boot stub already did it; repeat it here for loaders that skip the stub.
+        move.l  #0,D_CTRL
+        move.l  #0,G_CTRL
+        nop
+        nop
+        nop
+        nop
+        move.l  #0,D_FLAGS              ; no interrupt enable left by the boot ROM / a loader
+        move.l  #0,G_FLAGS
         move.l  #$00070007,G_END        ; big-endian I/O, pixels, instructions (both halves)
         move.l  #$00070007,D_END
         move.w  #$100,JOYSTICK          ; audio on
@@ -172,10 +200,13 @@ start:  move.w  #$2700,sr
         ;    copy set_olp_img..+(set_olp_end-set_olp) to $F03000 with move.l, then:
         move.l  #MYSTOP,d0
         bsr     gpu_set_olp
-        ; 2. no write of 0 to G_CTRL/D_CTRL (rule 4): load code into the idle RISCs
-        ; 3. clear RAM, init video (below), copy GPU/DSP code with move.l, start them
+        ; 2. load code into the stopped RISCs (rule 4: later, stop YOUR running code by asking it)
+        ; 3. clear RAM except MYSTOP (the OP is reading it), init video (below), copy GPU/DSP
+        ;    code with move.l (it overwrites set_olp), start them
         ;    (their init code sets r31, the interrupt stack: undefined at reset)
-        ; 4. build the object list, gpu_set_olp, VBlank interrupt, VMODE, then move.w #$2000,sr
+        ; 4. build the object list, ask the RUNNING GPU to write OLP (below: gpu_set_olp only
+        ;    works on a stopped GPU with set_olp loaded), VBlank interrupt, VMODE, then
+        ;    move.w #$2000,sr
 
 ; OLP is written by the GPU (rule 7), as Atari's startup does with gSetOLP
 set_olp_img:                            ; image inside the 68000 program
@@ -215,7 +246,7 @@ Once the real GPU program runs, have it write OLP itself on request (a long in i
         andi.w  #VIDTYPE,d0             ; 0 = PAL
         ; width = *_WIDTH, d2 = *_HMID, d6 = *_VMID, d4 = *_HEIGHT
         ; HDB1 = HDB2 = HMID - WIDTH/2 + 4 ; HDE = (WIDTH/2 - 1) | $400
-        ; a_vdb = VMID - HEIGHT ; a_vde = VMID + HEIGHT (half-lines)
+        ; a_vdb = VMID - HEIGHT ; a_vde = VMID + HEIGHT (half-lines) ; d5 = a_vdb
         move.w  d5,VDB                  ; a_vdb
         move.w  #$ffff,VDE              ; hardware bug: the OP must run on every line
         move.w  a_vde,d0
@@ -234,6 +265,8 @@ the safe area is about 200 / 240 lines (horizontally: the middle ~266 of 320 at 
 ```assembly
         move.l  #vbl_isr,LEVEL0         ; vector $100
         move.w  #C_VIDENA,INT1
+        ; ... (end of the setup; the handler below lives elsewhere, never fall into it)
+
 vbl_isr:
         movem.l d0-d2/a0,-(a7)
         bsr     update_op_list          ; restore what the OP rewrote (see Object Processor)
@@ -246,7 +279,9 @@ vbl_isr:
 
 All Tom interrupts (video, GPU, OP stop object, PIT, Jerry) arrive on LEVEL0: with more than one
 enabled, read INT1 (pending bits 0-4) to find the source. Keep the ISR short: a long list rebuilt
-by the 68000 can overrun the frame; move that work to the GPU.
+by the 68000 can overrun the frame; move that work to the GPU. Do the time-critical work first
+(restarting a GPU raster effect, the OP list fix-up): whatever runs before it delays it, and a
+delay that varies moves the effect down the screen for those frames (testing.md, "Timing bugs").
 
 ## Object Processor
 
@@ -303,7 +338,8 @@ phrase 2 (scaled): HSCALE 0-7, VSCALE 8-15, REMAINDER 16-23 (3.5 fixed point: 32
         move.l  #XPOS|(4<<12)|(1<<15)|(DWIDTH<<18)|((IWIDTH&15)<<28),(a0)+
         clr.l   (a0)+                   ; phrase 2
         move.l  #(VSCALE<<16)|(VSCALE<<8)|HSCALE,(a0)+  ; remainder = vscale
-        ; branch object: high long = LINK>>11 ; low = ((LINK>>3)&$ff)<<24 | CC<<14 | YPOS<<3 | 3
+        ; branch object (LINK = address): high long = LINK>>11
+        ; low long = (((LINK>>3)&$ff)<<24)|(CC<<14)|(YPOS<<3)|3   (rmac: no precedence)
 ```
 
 OP rules and bugs:
@@ -352,7 +388,7 @@ pixel bit 0 picks CRY (0) or RGB (1) per pixel. 1-8 bpp objects go through the C
   work done in its I2S interrupt, runs correctly on the console (verified on hardware; no
   document of this set forbids a one-instruction loop). Use a semaphore in local RAM when the
   idle code must be asked to do something (or to stop itself, rule 4); the main code can be a
-  whole service (Performance on the real console) as long as the ISR keeps the main code's flags
+  whole service ([performance.md](performance.md)) as long as the ISR keeps the main code's flags
   (DSP audio section) and the main code uses the other register bank.
 - Interrupt vectors at local RAM base + 16*n. GPU: 0 CPU, 1 Jerry, 2 video timing, 3 OP (GPU
   object), 4 Blitter. DSP: 0 CPU, 1 I2S, 2 timer 1, 3 timer 2, 4-5 external (enable/clear for 5 =
@@ -389,7 +425,9 @@ How to write it:
 - **Flags**: set them at least two instructions before the conditional jump; `addqt`/`subqt`
   (and moves, loads, stores) do not touch the flags, so they can go in between.
 - **External loads** (main RAM, ROM): issue them early, ideally one loop iteration ahead
-  (software pipelining), and use the result ten or more instructions later.
+  (software pipelining), and use the result ten or more instructions later. NEVER hoist one into
+  a wait/poll loop: it then repeats at RISC speed and starves the 68000 (a real-console black
+  screen, see "Performance" below).
 - **Jumps**: 3 ticks each; unroll short loops; fill the delay slot with useful work.
 - Mask a byte with a register holding $FF (one `and`) rather than `shlq #24` / `shrq #24`.
 - **Reordering loads and stores changes memory order**: before moving a load above a store,
@@ -400,7 +438,8 @@ How to write it:
   e.g. a conditional flip `v' = flip ? h - 1 - v : v` as `m = (attr << k) sharq 31` (0 or -1),
   `v' = (v ^ m) + (h & m)`; a conditional shift as `sh` by a computed count (0 or 2).
 - Verify each rescheduled routine with a bit-exact output comparison (framebuffer dumps,
-  recorded audio): the scheduling rules never change results, mistakes do.
+  recorded audio): the scheduling rules never change results, mistakes do. Pictures do not catch
+  bus traffic: also compare the 68000's speed in a bus-modelling emulator (JagMCP) before/after.
 
 Example (from an AtariAge review): a dependency chain, three wait states before the branch:
 
@@ -581,139 +620,25 @@ options screen clears the EEPROM.
 
 ## Performance on the real console
 
-Emulator speed says little: MAME models no bus contention, no DRAM page or ROM wait states and
-none of the RISC wait states (a program at 60 fps in MAME can run at half speed on the console;
-a 68000 program measured with half its time idle in MAME can lack time on the console). Measure
-on the console, or in JagMCP (Testing):
+Emulator speed says little: MAME models no bus contention and none of the RISC wait states (a
+ROM at full speed in MAME can run at half speed on the console). Two rules that break the
+console, not only its speed:
 
-- **On-screen HUD** (a small bitmap object, debug build), refreshed every 60 VBlanks: game
-  frames, drawn frames, % of the time the 68000 waits for the GPU, % of the time it is idle.
-  Time a wait without a timer: at its start and end take `VBlank count * lines per frame +
-  half-lines since the VBlank line` (VC & $7FF at $F00006; 525 half-lines NTSC, 625 PAL) and
-  add the difference to a counter.
-- **A build that draws nothing** (GPU idle, no pacing, only the HUD shown): its game-frame rate is
-  the 68000's raw speed. Same speed as the normal build: the 68000 is the limit; much faster: the
-  rendering's bus traffic starves the 68000 (or the 68000 waits for the GPU).
-- **68000 bus starvation**: the OP, the GPU and the Blitter all outrank the 68000 on the bus
-  (rule list under Hardware); every GPU or Blitter access to main RAM steals 68000 cycles. Keep
-  RISC data in local RAM, read main RAM in longs/phrases, and do not let the 68000 busy-wait on
-  RAM: `stop #$2000` until the next interrupt instead of a polling loop (Atari's Cinepak player:
-  5-10 % less contention).
-- **Count accesses in MAME** to find what loads the bus: read/write taps on main RAM, ROM and
-  RISC RAM, per frame (68000 reads from ROM are up to 10x slower than from DRAM).
-- **RISC wait states**: estimate them offline from a MAME trace (Pipeline section).
-- **68000 cost model**: on the console a 68000 instruction costs about its BUS ACCESSES
-  (instruction words + data words), internal cycles matter much less. Measured in JagMCP, in
-  26.59 MHz ticks: `moveq` ~15, register-only instructions ~16 (one word fetch), memory operands
-  45-90, ~40 on average: about 11k 68000 instructions per NTSC frame (443k ticks), half of what
-  MAME runs (~21k). So: fewer words beats fewer cycles. Count them offline from a MAME trace (instruction length = next PC - PC on sequential
-  steps, data size from the operands, RMW = 2 accesses, `rts`/`bsr` 2 stack words, `movem` 1-2
-  per register) per routine and per instruction pattern, and attack the top patterns. Examples:
-  the high byte of a word register through the stack (`move.w d1,-(a7)` / `move.b (a7)+,d7`:
-  4 accesses) -> `move.w d1,d7` / `ror.w #8,d7` (2; `ror` keeps X, `lsr` does not); writing it
-  `ror.w #8,d1` / `move.b src,d1` / `ror.w #8,d1` (3) instead of stack + `movem.w` (~8); no
-  shared tail reached by `bra` in hot dispatchers (a taken branch refetches 2 words); `bra.w`
-  (2 words) instead of `jmp abs.l` (3) when in range; skip calls whose preconditions fail late.
-  rmac's `+o` optimisations change little (it already shortens branches).
-- **Per-line 68000 loops** (raster effects, line-by-line state): keep the loop state in
-  registers and write the state variables once after the loop, not on every line: a body of ~50
-  instructions run on every display line can alone exceed the frame on the console. Publish a ring's write index to the GPU/DSP once per batch,
-  not after every entry. A data-bound copy gains little from `movem` (~15%): send less data.
-- **Move whole loops off the 68000**: a per-line loop that only reads tables and writes a
-  command list or RAM moves well to the DSP main code (next to the I2S interrupt, GPU-style
-  code at RISC speed): the 68000 fills a parameter block of longs in DSP RAM, writes GO = 1,
-  waits (polling spaced by a `dbra` delay), the DSP writes results + STATUS, then GO = 0 (last).
-  If the output buffer may fill up, the DSP stops after N bytes with STATUS = "need room", GO = 0,
-  waits for GO != 0; the 68000 makes room and writes the new pointer then GO = 2. Write results
-  that only matter at the end (state bytes) once at the end. Measured: one such loop, ~20% of the
-  68000's time, gave +15% game speed.
+- **A GPU/DSP wait loop must read LOCAL RAM ONLY**: a main RAM load in a polling loop starves
+  the 68000 (black screen, VBlank interrupt never taken; invisible in MAME).
+- The OP, GPU and Blitter outrank the 68000 on the bus: keep RISC data in local RAM.
+
+Read [performance.md](performance.md) before measuring or optimising speed: on-screen HUD, a
+build that draws nothing, bus starvation, the 68000 cost model (bus accesses) and how to cut it,
+per-line loops, moving a loop from the 68000 to the DSP with a GO/STATUS handshake.
 
 ## Testing and debugging
 
-### MAME (`mame jaguar -cart game.j64`)
-
-- Headless: `-video none -sound none -nothrottle -autoboot_script probe.lua -autoboot_delay 0`;
-  `-wavwrite out.wav` records audio; `-snapshot_directory`.
-- Lua: `emu.register_frame_done`, `manager.machine.devices[":maincpu"].spaces["program"]`
-  (`read_u32`, `install_write_tap` also on `:gpu` / `:dsp`), `manager.machine.video:snapshot()`,
-  `manager.machine:exit()`. Write-only Tom registers read back their last value in MAME (OLP
-  $F00020, VMODE $F00028, BG $F00058): handy for checks. A write tap on $800000-$DFFFFF catches
-  writes to ROM (rule 8).
-- Install memory taps in the first `register_frame_done` call, not when the script loads: taps
-  installed before the machine starts are dropped (counters stay at 0). Keep a reference to the
-  returned tap object.
-- `-debug -debugger none` + `debugger:command("trace file,maincpu,noloop")` (or `,gpu` / `,dsp`)
-  for instruction traces. Without `noloop` a repeated loop is written once, then `(loops for N
-  instructions)`: profiles built from such a trace hugely under-count tight loops.
-- Video: `-aviwrite name.avi` works with `-video none` (written in `-snapshot_directory`; raw
-  RGB + 48 kHz PCM, about 1.5 GB per minute); convert with ffmpeg (`pip install imageio-ffmpeg`
-  bundles a binary). The picture inside the AVI frame is the display area, borders included.
-- The MAME config can skip the BIOS logo; also test with a fresh `-cfg_directory` to boot through
-  it. TV system (NTSC/PAL) is a machine configuration setting: test both.
-- Limits: no bus contention, GPU/DSP 1 cycle per instruction (a taken `jr`/`jump` 4 with its
-  delay slot), the 68000 at full speed: performance measured there is optimistic. Snapshots do
-  not show the BG colour. No interlace. Word accesses to RISC RAM are accepted, and none of the
-  RISC/Blitter hardware bugs above are emulated.
-
-### Picture-by-picture regression tests
-
-Build a deterministic test variant: every frame drawn, the 68000 waits for the GPU, one game frame
-per VBlank, joypad input read from a schedule (in game frames) that the Lua probe writes to RAM.
-The picture of frame N then depends on neither processor's speed. Dump the displayed framebuffer
-at fixed frames once as the reference, then after each change compare bit for bit (and make a
-contact sheet of the differences). It validates every rendering or scheduling change, but not
-timing-dependent effects: tearing, and audio (frames that take two VBlanks slow the music).
-
-### JagMCP (cycle-faithful, from the MiSTer FPGA core)
-
-- JagMCP ports the Jaguar_MiSTer core (Atari's Tom and Jerry netlists) to C++, tested cycle by
-  cycle against it: unlike MAME it reproduces bus contention and timing, so a game too slow on
-  the console is too slow there. It is slow itself (a few emulated frames per second). Needs
-  your own BIOS (`--bios jagboot.rom`).
-- `jagmcp-cli --mcp` serves MCP on stdio (or `--server` for JSON lines): `emu_load` (args as
-  the command line: `--m68k --bios FILE --cart game.j64`), `emu_run_frames`, `input_set` (pad
-  names a, b, c, up, ..., option, pause, star, hash), `memory_read`, `video_screenshot`,
-  `cpu_get_state`, `debug_trace` (68000: the cycle each instruction began), breakpoints and
-  watchpoints, `debug_diagnostics` (reads of addresses nothing answers: code that works only by
-  chance).
-- Over stdio it speaks JSON-RPC: `initialize`, the `notifications/initialized` notification, then
-  `tools/call`. About 5 emulated frames per second (11x slower than real time).
-- Measure the real speed by reading the program's own counters (VBlanks, game frames, frames
-  drawn) between `emu_run_frames` calls.
-- 68000 profile by sampling: `emu_run_cycles` a random number of cycles, then `debug_trace`
-  (at most 1024 68000 instructions, each with the 26.59 MHz tick it began); cost of an
-  instruction = next start - its start; aggregate per symbol of the linker map. Labels that are
-  not exported fall into the previous global one: export the routines you want to see, or go down
-  to costs per PC.
-
-### Virtual Jaguar 2.1.2
-
-- `virtualjaguar.exe -l game.j64`: writes `virtualjaguar.log` in the working directory (register
-  writes, final 68000/GPU/DSP state, object list dump) **only on a clean exit** (close the window:
-  `Process.CloseMainWindow()`, not a kill). Starts the cart at $802000 without the BIOS.
-- Its window can be captured alone with user32 `PrintWindow` (flag 2). It crops wide scaled
-  bitmaps.
-
-### Real hardware
-
-- SkunkBoard: `jcp game.j64` (4 MB, or 6 MB / two 4 MB banks on 8 MB boards). Power the console
-  off before plugging power to avoid flash damage.
-- Black screen with no clue: build a **diagnostic ROM** that sets BG (and keeps BGEN) to a colour
-  per boot stage (start, RAM/video done, GPU started, DSP started, game loop, first frame shown)
-  and makes the VBlank ISR blink it (black every 32 frames). The last colour shown, steady or
-  blinking, says where it stops and whether interrupts still run.
-- Black screen checklist: rule 1 (word/byte/clr.l/-(an) on GPU/DSP RAM), RISC byte/word accesses
-  to local RAM, RISC stopped from the 68000, OLP/list validity and alignment, VMODE written,
-  forbidden registers, interrupts acknowledged (INT1 + INT2), jumps in RISC code run from main RAM.
-- Glitches only on the console: the GPU/DSP bug list (scoreboard, divides, DSP external writes),
-  Blitter A1_CLIP, CLUT writes with RELEASE objects, too many objects per line.
-
-### Audio checks without listening
-
-Record a WAV (MAME `-wavwrite`) and compare spectra (numpy FFT: dominant peaks and band energies
-per window) with a reference recording; a missing channel shows as a missing peak. Also count the
-samples at full scale (±32767): more than a fraction of a percent means the DSP mix saturates
-(lower the channel or master gain before the final `sat16s`).
+Read [testing.md](testing.md) before testing or debugging a ROM: MAME (headless Lua probes,
+memory taps, traces, WAV/AVI capture), picture-by-picture regression tests, JagMCP (real console
+speed, 68000 profiles), Virtual Jaguar (3.x: headless runs, scripted pad input, RAM over GDB),
+timing bugs the pictures miss (VC logging), checking code ported from another CPU, SkunkBoard,
+diagnostic ROMs, black-screen checklist, audio checks without listening.
 
 ## References
 
@@ -724,6 +649,3 @@ samples at full scale (±32767): more than a fraction of a percent means the DSP
   (startup code, EEPROM library), Workshop (object list examples), MADMAC manual.
 - Jaguar Technical Reference Manual rev. 8 (2001): Blitter registers, Jerry, DSP, instruction set.
 - JagStudio: `JAGUAR.INC`, samples. MAME, JagMCP, Virtual Jaguar, BigPEmu. AtariAge Jaguar forum.
-
----
-*Last updated: 2026-10-17*
