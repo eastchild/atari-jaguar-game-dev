@@ -42,8 +42,9 @@ JagStudio's assembler and linker (no Raptor or U235 engine).
   from the 68000 to the DSP main code with a parameter block and a GO/STATUS handshake
 - **Testing**: MAME (headless Lua probes, memory taps, instruction traces, WAV and video capture,
   deterministic picture-by-picture regression tests), JagMCP (cycle-faithful emulator: real
-  console speed, 68000 profiling by sampling), Virtual Jaguar, SkunkBoard, diagnostic ROMs, audio
-  checks without listening
+  console speed, 68000 profiling by sampling), Virtual Jaguar (3.x: headless runs, scripted pad
+  input, RAM over GDB), timing bugs that frame dumps miss, checking code ported from another CPU,
+  SkunkBoard, diagnostic ROMs, audio checks without listening
 
 ## Why it exists
 

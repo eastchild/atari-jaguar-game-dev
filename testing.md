@@ -66,6 +66,51 @@ timing-dependent effects: tearing, and audio (frames that take two VBlanks slow 
 - Its window can be captured alone with user32 `PrintWindow` (flag 2). It crops wide scaled
   bitmaps.
 
+## Virtual Jaguar 3.x (scriptable: headless runs, pad input, GDB)
+
+Newer builds (3.13 here; `--help` lists everything) make VJ a test bench as handy as MAME's Lua:
+
+- Headless: `--headless --frames N --dump-frame OUT` (OUT.0.png = the last frame; a frame hash is
+  printed, `--expect-hash HEX` checks it). `--expect-ram A=VV` fails the run unless main-RAM byte
+  A is VV at the end: a one-line pass/fail test (exit code) when the program writes a flag.
+  `--cheat ADDR:VV` pokes RAM; `--break`, `--watch`, `--symbols` arm the debugger.
+- Pad input: `--neuro ws://127.0.0.1:PORT` connects to a Neuro API websocket server (a ~70-line
+  stdlib Python server is enough). After VJ's `actions/register`, send
+  `{"command": "action", "data": {"id": "0", "name": "button_sequence", "data": "<json>"}}` with
+  `{"steps": [{"buttons": ["a"], "frames": 4}, {"buttons": [], "frames": 150}, ...]}` (steps of at
+  most 90 frames, ~20 per action); send the next one on `action/result` (a "queued" failure =
+  queue full: resend later). A recipe in frames replays the same run every time.
+- RAM while it runs: `--option virtualjaguar_gdb_stub=enabled --option virtualjaguar_gdb_port=N`,
+  then the GDB remote protocol (`m ADDR,LEN` reads and `M` writes without halting; `qRcmd`
+  monitor commands: `disasm gpu|dsp ADDR`, `regs`, `halt 68k|gpu|dsp`, `trace`, `watch`). A small
+  socket client polls game variables or forces states (an item, a lap, the timer) mid-run. One
+  port per run (two runs on the same port hang), kill stray VJ processes before a test series; a
+  dropped GDB connection is usually that: rerun.
+- Like MAME it models no bus contention: speed checks go to JagMCP or the console.
+
+## Timing bugs the pictures miss (raster positions, ISR overruns)
+
+A raster effect positioned by time (a GPU or OP split restarted in the VBlank ISR, a line
+interrupt) moves when the code before it takes longer, often for only a few frames: a player
+sees "the horizon drops a few pixels for half a second", headless frame dumps look identical.
+Measure time instead of pictures: read VC ($F00006, half-lines) at checkpoints of the ISR / main
+loop and log it into a ring buffer in spare RAM (dump it with the GDB stub or a debugger), or set
+a RAM flag when VC passes a threshold and run the scenario with `--expect-ram FLAG=FF`. Then
+bisect the frames and the code between the checkpoints. Classic cause: bounded per-frame work
+(an incremental sort limited to N swaps a frame, a list rebuilt in steps) that still runs at its
+bound for tens of frames when one element must travel far: fix the data layout (start it where
+it will be needed), not the bound.
+
+## Porting code from another CPU (translated drivers, recompiled routines)
+
+Check a translated routine against the original run in a reference emulator of the source CPU,
+from the same start state (RAM + hardware registers copied over): log every hardware register
+write in order (address, value, frame) on both sides and compare the streams, not the audio or
+the pictures. Normalise orderings the hardware does not care about (e.g. a wave RAM upload vs its
+channel-enable write) and mind registers the reference emulator reads back differently from the
+real chip (write-only bits read as 0 or 1): give the translation a test mode that reproduces the
+reference's readback, else every such read looks like a mismatch.
+
 ## Real hardware
 
 - SkunkBoard: `jcp game.j64` (4 MB, or 6 MB / two 4 MB banks on 8 MB boards). Power the console

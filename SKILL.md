@@ -113,6 +113,8 @@ window.
 - Local labels `.l .w .s .b .x .p` clash with size suffixes (errors such as "undefined RISC
   register" or "syntax error; expected symbol" far from the cause): use `.lp`, `.wt`, `.pos`...
 - `move.w #$99c5,dN` may be "out of range": use `move.l`.
+- `TABLE(pc,d0.w)` has an 8-bit displacement (-128..+127, a 68000 limit): a table farther away
+  fails to assemble; use `lea TABLE(pc),a0` / `move.b (a0,d0.w),d0`.
 - `.if`/`.else`/`.endif`; defaults: `.if ^^defined FLAG` / `.else` / `FLAG equ 0` / `.endif`;
   `-dFLAG=1` on the command line. `.if X = 0` is not accepted: use `.if X` / `.else`.
 - Sections: `.gpu` / `.dsp` + `.org $F03000` / `$F1B000`, back with `.68000`. Assemble RISC code
@@ -277,7 +279,9 @@ vbl_isr:
 
 All Tom interrupts (video, GPU, OP stop object, PIT, Jerry) arrive on LEVEL0: with more than one
 enabled, read INT1 (pending bits 0-4) to find the source. Keep the ISR short: a long list rebuilt
-by the 68000 can overrun the frame; move that work to the GPU.
+by the 68000 can overrun the frame; move that work to the GPU. Do the time-critical work first
+(restarting a GPU raster effect, the OP list fix-up): whatever runs before it delays it, and a
+delay that varies moves the effect down the screen for those frames (testing.md, "Timing bugs").
 
 ## Object Processor
 
@@ -632,8 +636,9 @@ per-line loops, moving a loop from the 68000 to the DSP with a GO/STATUS handsha
 
 Read [testing.md](testing.md) before testing or debugging a ROM: MAME (headless Lua probes,
 memory taps, traces, WAV/AVI capture), picture-by-picture regression tests, JagMCP (real console
-speed, 68000 profiles), Virtual Jaguar, SkunkBoard, diagnostic ROMs, black-screen checklist, audio
-checks without listening.
+speed, 68000 profiles), Virtual Jaguar (3.x: headless runs, scripted pad input, RAM over GDB),
+timing bugs the pictures miss (VC logging), checking code ported from another CPU, SkunkBoard,
+diagnostic ROMs, black-screen checklist, audio checks without listening.
 
 ## References
 
