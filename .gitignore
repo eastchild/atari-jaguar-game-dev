@@ -5,3 +5,9 @@ Thumbs.db
 
 # Reference manuals: copyrighted, never distributed with this repository
 Jaguar Documents V10/
+
+# Outputs of example/build.py
+example/*.o
+example/*.bin
+example/*.j64
+example/*.png

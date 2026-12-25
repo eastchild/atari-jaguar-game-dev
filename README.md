@@ -15,8 +15,9 @@ Jerry. Programs that run fine in MAME, BigPEmu or Virtual Jaguar often hang or g
 console, because the emulators ignore access-size rules and hardware bugs. This skill collects
 what an assistant needs to write Jaguar code that works on the real machine.
 
-The skill is [SKILL.md](SKILL.md), plus [performance.md](performance.md) for speed on the console
-and [testing.md](testing.md) for testing and debugging. It targets bare-metal development with
+The skill is [SKILL.md](SKILL.md), plus [performance.md](performance.md) for speed on the console,
+[testing.md](testing.md) for testing and debugging, and [example/](example/), a complete small
+program (a square moved with the joypad) that builds into a cartridge image. It targets bare-metal development with
 JagStudio's assembler and linker (no Raptor or U235 engine).
 
 ## What the skill covers
@@ -40,7 +41,8 @@ JagStudio's assembler and linker (no Raptor or U235 engine).
 - **Performance on the console**: why emulator speed is misleading, an on-screen measurement HUD,
   68000 bus starvation, the 68000 cost model (bus accesses) and how to cut them, moving a loop
   from the 68000 to the DSP main code with a parameter block and a GO/STATUS handshake
-- **Testing**: MAME (headless Lua probes, memory taps, instruction traces, WAV and video capture,
+- **Testing**: jagemu/jagrun (console timing, random RAM at power-on, audit of hardware traps,
+  scripted sessions), whole-game tests with an autopilot, MAME (headless Lua probes, memory taps, instruction traces, WAV and video capture,
   deterministic picture-by-picture regression tests), JagMCP (cycle-faithful emulator: real
   console speed, 68000 profiling by sampling), Virtual Jaguar (3.x: headless runs, scripted pad
   input, RAM over GDB), timing bugs that frame dumps miss, checking code ported from another CPU,
@@ -62,20 +64,33 @@ Clone the repository:
 git clone https://github.com/eastchild/atari-jaguar-game-dev.git
 ```
 
-**Claude Code**: copy (or link) the folder into your skills directory, so that the file ends up
-at `~/.claude/skills/atari-jaguar-game-dev/SKILL.md` (personal) or
-`.claude/skills/atari-jaguar-game-dev/SKILL.md` inside a project. Claude loads it when you work on
-Jaguar code, and reads `performance.md` or `testing.md` when it optimises, tests or debugs.
+The skill is plain Markdown and text source files: nothing in it depends on one assistant or model.
+`SKILL.md` is the entry point and says when to open the other files.
 
-**Other assistants**: give `SKILL.md` (plus `performance.md` / `testing.md` when needed) to the
-assistant as context
-(system prompt, rules file or attached document).
+- **Assistants that load skill folders** (a folder with a `SKILL.md` that starts with a `name` and a
+  `description`): copy or link the whole folder into the assistant's skills directory. For Claude
+  Code: `~/.claude/skills/atari-jaguar-game-dev/` (personal) or
+  `.claude/skills/atari-jaguar-game-dev/` (one project).
+- **Assistants that read a project rules file** (`AGENTS.md`, `GEMINI.md`, `.cursorrules`...): keep
+  the folder in the project and add this line to that file:
+  `Before writing or debugging Atari Jaguar code, read atari-jaguar-game-dev/SKILL.md and follow it.`
+- **Chat only, no file access**: paste or attach `SKILL.md`, plus `example/main.s` to start a program,
+  `testing.md` to debug, `performance.md` to optimise. If the context is short, keep at least "Real
+  hardware rules" and the section of the unit you are programming.
+
+### Building the example
+
+```bash
+python example/build.py PATH_TO_JAGSTUDIO    # the folder with bin/ and include/ -> example/game.j64
+```
 
 ## Prerequisites for Jaguar development
 
 1. **JagStudio**, for `rmac.exe` (68000/GPU/DSP assembler), `rln.exe` (linker), `JAGUAR.INC` and
    `Univ.bin` (cartridge header): http://www.retremode.com/jagstudio/
 2. **Emulators** for quick iteration:
+   - **jagemu / jagrun** (free): timing measured on real chips, `--audit`, `--dirty-start`, sessions
+     for scripts and assistants
    - **MAME**: scriptable in Lua, debugger, audio capture
    - **BigPEmu**
    - **Virtual Jaguar**
@@ -100,6 +115,7 @@ These documents are not distributed with this repository.
 ## Resources
 
 - **JagStudio**: http://www.retremode.com/jagstudio/
+- **jagemu / jagrun**: https://github.com/budfolk/jaguar-tools
 - **MAME**: https://www.mamedev.org/
 - **BigPEmu**: https://www.richwhitehouse.com/jaguar/
 - **Virtual Jaguar**: https://github.com/virtualjaguar/virtualjaguar

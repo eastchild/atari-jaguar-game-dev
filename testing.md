@@ -2,6 +2,58 @@
 
 Companion to SKILL.md (rule numbers refer to its "Real hardware rules").
 
+## Which tool for what
+
+1. After every change: jagrun, NTSC and PAL, `--dirty-start 7 --audit --shot`, and look at the picture.
+2. Game logic over many frames: jagrun `--agent` or Virtual Jaguar 3.x, scripted.
+3. Rendering changes: picture-by-picture comparison. Speed: jagrun `--advise`, JagMCP to confirm.
+4. Before a release: whole-game runs, JagMCP through the BIOS, then the real console.
+
+When two emulators disagree, neither is right by default: find the cause (a misaligned object, a
+register never written, a race between processors), it is nearly always a bug in the ROM.
+
+## jagemu / jagrun (timing measured on silicon, fast enough for daily use)
+
+Free tools: https://github.com/budfolk/jaguar-tools (`bin/jagemu` window, `bin/jagrun` command line,
+`docs/agent.md` = session reference, `docs/cost-model.md` = measured costs). No BIOS needed.
+
+```
+jagrun game.j64 --frames 300 --dirty-start 7 --audit --shot ntsc.png --pad 60:right+down,90:none
+jagrun game.j64 --frames 300 --dirty-start 7 --audit --shot pal.png --pal
+```
+
+- `--dirty-start SEED`: RAM and registers start random, as on the console. Try 2 or 3 seeds.
+- `--audit`: reads of RAM never written, Blitter registers never set, odd accesses, hardware bugs...
+  `--dev N`: the first N hardware bugs triggered. `--coverage`: Blitter/OP setups the emulator was
+  not checked for on silicon (test those on the console first).
+- `--advise N`: what limits the frame rate; `--timeline N`: who works when, ISR lengths included.
+- `--wav FILE` records the sound; `--break CPU:ADDR`, `--break-mem ADDR,LEN,w`, `--dump-hw`.
+- Exact mode runs ~50 fields per second; `--super` is faster but gives approximate timing and no
+  pipeline bugs: use it to reach a place, not to judge speed.
+- `--agent`: one command per line on stdin, one JSON object per line on stdout: `run N`,
+  `continue MAX`, `break 68k ADDR`, `watch ADDR LEN w`, `mem ADDR LEN`, `write ADDR HEX`, `regs gpu`,
+  `pad a+up`, `shot FILE`, `hw objects`, `profile`, `advise`, `timeline`. Addresses are hex.
+  Answers with `"ok":false` do not stop the session: check them.
+- It draws a misaligned bitmap object as if it were aligned (seen 2026-12); JagMCP shows a black
+  screen and Virtual Jaguar garbage: always run a second emulator.
+- **Late ISR**: break on the ISR's first instruction and take the stop's tick modulo the field
+  length (NTSC 442780 ticks of 26.59 MHz, PAL 531024). It must be constant; a drift of more than
+  ~1.2 ms is visible at the top of the screen.
+- **Freeze**: read `hw objects` and walk the list (each LINK, then its target) BEFORE changing any
+  code: a broken link names its author; a guess only moves the bug.
+
+## Whole-game tests
+
+- Drive the game with an autopilot (read positions in RAM, choose the pad, one decision per few
+  fields) and play whole levels, then level after level: a corrupted buffer or a late ISR often
+  shows only at the end of a level or in the next one.
+- A run that ends is not a pass. Check that the player MOVES, that the result is the expected one,
+  and look at pictures taken along the way.
+- To reach a rare scene, write the game's variables (level, score, timer) from the emulator, then
+  play the normal transition into it. Also test it once reached normally.
+- Run rare random events many times (several seeds, several runs in parallel).
+- Rerun the whole set after ANY change of timing (ISR, sound, copies), in NTSC and PAL.
+
 ## MAME (`mame jaguar -cart game.j64`)
 
 - Headless: `-video none -sound none -nothrottle -autoboot_script probe.lua -autoboot_delay 0`;
@@ -50,6 +102,8 @@ timing-dependent effects: tearing, and audio (frames that take two VBlanks slow 
   chance).
 - Over stdio it speaks JSON-RPC: `initialize`, the `notifications/initialized` notification, then
   `tools/call`. About 5 emulated frames per second (11x slower than real time).
+- With `--bios` the cartridge starts only after the logo animation (hundreds of frames, minutes of
+  real time): a screenshot taken earlier shows the logo, not your program.
 - Measure the real speed by reading the program's own counters (VBlanks, game frames, frames
   drawn) between `emu_run_frames` calls.
 - 68000 profile by sampling: `emu_run_cycles` a random number of cycles, then `debug_trace`
@@ -86,7 +140,7 @@ Newer builds (3.13 here; `--help` lists everything) make VJ a test bench as hand
   socket client polls game variables or forces states (an item, a lap, the timer) mid-run. One
   port per run (two runs on the same port hang), kill stray VJ processes before a test series; a
   dropped GDB connection is usually that: rerun.
-- Like MAME it models no bus contention: speed checks go to JagMCP or the console.
+- Like MAME it models no bus contention: speed checks go to jagrun, JagMCP or the console.
 
 ## Timing bugs the pictures miss (raster positions, ISR overruns)
 
@@ -121,7 +175,11 @@ reference's readback, else every such read looks like a mismatch.
   blinking, says where it stops and whether interrupts still run.
 - Black screen checklist: SKILL.md rule 1 (word/byte/clr.l/-(an) on GPU/DSP RAM), RISC byte/word accesses
   to local RAM, RISC stopped from the 68000, OLP/list validity and alignment, VMODE written,
-  forbidden registers, interrupts acknowledged (INT1 + INT2), jumps in RISC code run from main RAM.
+  forbidden registers, interrupts acknowledged (INT1 + INT2), jumps in RISC code run from main RAM,
+  variables read before they are set (rule 10), sections linked without `-rq`.
+- Hang with the picture still shown: a 68000 exception without a vector (rule 12), an ISR longer
+  than the field, or an ISR waiting for the GPU (rule 11). Only the background shown: the OP is
+  stopped (OBF not written, broken LINK).
 - Glitches only on the console: the GPU/DSP bug list (scoreboard, divides, DSP external writes),
   Blitter A1_CLIP, CLUT writes with RELEASE objects, too many objects per line.
 
@@ -129,5 +187,5 @@ reference's readback, else every such read looks like a mismatch.
 
 Record a WAV (MAME `-wavwrite`) and compare spectra (numpy FFT: dominant peaks and band energies
 per window) with a reference recording; a missing channel shows as a missing peak. Also count the
-samples at full scale (±32767): more than a fraction of a percent means the DSP mix saturates
+samples at full scale (+/-32767): more than a fraction of a percent means the DSP mix saturates
 (lower the channel or master gain before the final `sat16s`).
