@@ -1,6 +1,6 @@
 ---
 name: atari-jaguar-game-dev
-description: Generic Atari Jaguar game development skill for bare-metal assembly (no Raptor/U235). Covers the hardware (68000, GPU/Tom, DSP/Jerry, Object Processor, Blitter), the memory map, the JagStudio toolchain (rmac/rln), cartridge layout and boot, the rules the real console enforces but emulators do not, the documented hardware bugs and their workarounds, GPU/DSP pipeline scheduling, DSP audio, joypad, EEPROM saves, Atari's game standards, measuring performance on the console, and testing with MAME, JagMCP, Virtual Jaguar and real hardware. Use before writing or changing Jaguar 68000, GPU, DSP or Blitter code, building a cartridge, optimising a hot loop, or debugging a ROM that works in an emulator but not on the console or runs slower there.
+description: Generic Atari Jaguar game development skill for bare-metal assembly (no Raptor/U235). Covers the hardware (68000, GPU/Tom, DSP/Jerry, Object Processor, Blitter), the memory map, the JagStudio toolchain (rmac/rln), cartridge layout and boot, the rules the real console enforces but emulators do not, the documented hardware bugs and their workarounds, GPU/DSP pipeline scheduling, DSP audio, joypad, EEPROM saves, Atari's game standards, measuring performance on the console, a complete example program, and testing with jagemu, JagMCP, Virtual Jaguar, MAME and real hardware. Use before writing or changing Jaguar 68000, GPU, DSP or Blitter code, building a cartridge, optimising a hot loop, or debugging a ROM that works in an emulator but not on the console or runs slower there.
 ---
 
 # Atari Jaguar Game Development Guide
@@ -9,6 +9,25 @@ Bare-metal development: JagStudio's assembler/linker, `JAGUAR.INC` and the `Univ
 header only. **An emulator is not enough to validate a ROM**: MAME, BigPEmu and Virtual Jaguar
 accept things the console does not (see "Real hardware rules"). Test on the console (SkunkBoard,
 flash cart) before calling anything done.
+
+## How to use these files
+
+| You are about to... | Read |
+|---------------------|------|
+| write or change any Jaguar code | this file: "Real hardware rules" first, then the section of the unit you program |
+| start a program from nothing | [example/](example/): a complete program built from this file; copy it, then change it |
+| test, or debug a black screen, a hang, a glitch | [testing.md](testing.md) |
+| measure or gain speed | [performance.md](performance.md) |
+
+- `$` = hexadecimal; code is in rmac syntax; "long" = 32 bits, "phrase" = 64 bits, "field" = one
+  VBlank period (1/60 s NTSC, 1/50 s PAL), "ISR" = interrupt routine.
+- Register and constant names (G_CTRL, VMODE, C_VIDENA, BITOBJ...) come from `JAGUAR.INC`. Names
+  that are YOURS to define: STACK, MYSTOP, a_vdb, a_vde, fb_addr, ypos, HEIGHT, IWIDTH, DWIDTH,
+  XPOS, HSCALE, VSCALE, REMAIN, PIXFLAGS, NPIX, update_op_list.
+- The short code blocks are excerpts; `example/` shows them assembled in the right order.
+- Do not invent a register, a bit or an address: if it is neither here nor in `JAGUAR.INC`, look it
+  up in the manuals (References) or say that you do not know.
+- Before you answer that the work is done, go through "Before you finish" (end of this file).
 
 ## Hardware
 
@@ -76,7 +95,9 @@ window.
    still ran the game (JagMCP shows the DSP executing at $0000+ at the cartridge entry). Atari's
    and JagStudio's startup code do it. LATER, to stop your own running code, do not write 0 from
    outside (SoftRef: "only the GPU should turn off the GPU"; clearing GO corrupts the PC): set a
-   semaphore in its local RAM (and interrupt it); its code then stops itself. Always 0: DMAEN in G_FLAGS/D_FLAGS
+   semaphore in its local RAM (and interrupt it); its code then stops itself. If the GPU may be
+   inside its object interrupt (GPU objects in the list), OBF must be written BEFORE it stops, or
+   the OP waits for ever (jagemu, JagMCP: only the background is shown). Always 0: DMAEN in G_FLAGS/D_FLAGS
    (the DSP hangs), BUS_HOG in G_CTRL/D_CTRL, BUSHI in B_CMD (nothing may outrank the OP: black
    stripes).
 5. A 68000 `move.l` to **main RAM** is two bus writes: a RISC can read it half-written. Keep
@@ -99,6 +120,16 @@ window.
 9. Verify rules 1 and 2 mechanically after changes: disassemble the 68000 code (Python `capstone`,
    CS_ARCH_M68K, skipping the GPU/DSP code embedded as data) and list every operand in
    $F02000-$F07FFF / $F1A000-$F1FFFF whose size is not `.l`, any `clr`, and any `-(an)` write there.
+10. **Nothing is zero at power-on**: main RAM, RISC RAM and Blitter registers hold old or random
+   values. Clear or set every variable before its first read. Most emulators start from zeros and
+   hide the bug; `jagrun --dirty-start SEED` shows it (testing.md).
+11. **The 68000 must not wait for the GPU inside an ISR before `INT1` is acknowledged and `INT2`
+   written**: until then it keeps its high bus priority and starves the GPU it waits for: hang
+   (seen in jagemu, invisible in Virtual Jaguar). Write INT2 at the end of EVERY Tom interrupt.
+12. **Install the 68000 exception vectors** (bus error $8, address error $C, illegal $10, zero
+   divide $14): point them at a handler that shows a colour (BG) and stops. Without them a crash is
+   a silent hang. Test divisors that come from data, and assert table sizes in the build script: an
+   overrun that turns a divisor into 0 shows up far from its cause.
 
 ## Toolchain (JagStudio)
 
@@ -119,7 +150,11 @@ window.
   `-dFLAG=1` on the command line. `.if X = 0` is not accepted: use `.if X` / `.else`.
 - Sections: `.gpu` / `.dsp` + `.org $F03000` / `$F1B000`, back with `.68000`. Assemble RISC code
   into the 68000 image (`gpu_code:` ... `gpu_code_end:`) and copy it with `move.l` at boot.
-- Alignment: `.long` (4), `.phrase` (8), `.dphrase` (16), `.qphrase` (32). RISC code is not a
+- Alignment: `.long` (4), `.phrase` (8), `.dphrase` (16), `.qphrase` (32), counted from the START
+  OF THE SECTION, and `rln` aligns sections to 8 bytes only: a `.qphrase` object list in `.bss`
+  is misaligned or not depending on the size of the code before it. **Link with `-rq`** (32-byte
+  sections). Measured with example/ linked without it: black screen in JagMCP, garbage in Virtual
+  Jaguar, a perfect picture in jagemu. The symptom comes and goes with unrelated changes. RISC code is not a
   segment of its own: align before and after it so the `move.l` copy reads whole longs.
 - Macros: `.macro NAME arg` / `\arg` / `.endm`. A macro named like an instruction is silently
   replaced by it (the DSP has a `mirror` instruction: a macro `MIRROR` never runs).
@@ -136,7 +171,7 @@ ROM = 4 MB (or 2/6 MB) of $FF: `Univ.bin` at offset 0, entry code at $802000. A 
 there copies the program to RAM and jumps to it; data can stay in ROM:
 
 ```assembly
-; boot stub, linked at $802000 (rln -a 802000 x x), must fit in $100 bytes
+; boot stub, linked at $802000 (rln -a 802000 x x), at most $fc bytes
 boot:   move.w  #$2700,sr
         lea     $3ff0,a7
         move.l  #0,D_CTRL           ; stop both RISCs BEFORE filling RAM (rule 4):
@@ -149,24 +184,24 @@ boot:   move.w  #$2700,sr
         move.l  #0,G_FLAGS
         lea     $802100,a0          ; program image in ROM
         lea     $4000,a1            ; runs from RAM
-        move.l  img_size(pc),d0
+        move.l  $8020fc,d0          ; program size, written by the build script
         addq.l  #3,d0
         lsr.l   #2,d0
 .c:     move.l  (a0)+,(a1)+
         subq.l  #1,d0
         bne.s   .c
         jmp     $4000
-img_size: dc.l  0                  ; patched by the build script
 ```
 
 ```python
 # rmac -fb -i<inc> -o build/main.o main.s
-# rln -z -n -m -a 4000 a00000 x -o build/main.bin build/main.o   (text at $4000, data at $A00000)
+# rln -z -n -rq -m -a 4000 a00000 x -o build/main.bin build/main.o   (text $4000, data $A00000)
 rom = bytearray(b'\xff' * 0x400000)
 rom[0:len(univ)] = univ                        # $800000: header
-assert len(boot) <= 0x100 and text_len > 0     # stub overlaps the program / copy loop never ends
+assert len(boot) <= 0xfc and text_len > 0      # stub overlaps the size / copy loop never ends
 rom[0x2000:0x2000 + len(boot)] = boot          # $802000: stub
-rom[0x2000 + len(boot) - 4:0x2000 + len(boot)] = text_len.to_bytes(4, 'big')  # img_size
+rom[0x20fc:0x2100] = text_len.to_bytes(4, 'big')  # $8020FC: size, at a fixed address (rln pads
+                                               # its output: "the last long of the stub" moves)
 rom[0x2100:0x2100 + text_len] = img[:text_len] # $802100: program, copied to $4000
 rom[0xA00000 - 0x800000:...] = img[text_len:]  # data read in place from ROM
 ```
@@ -259,6 +294,8 @@ Once the real GPU program runs, have it write OLP itself on request (a long in i
 VMODE pixel width (bits 9-11 = divisor-1) sets the horizontal resolution: divisor 2 ~ 655 pixels
 overscanned, 3 ~ 443, 4 ~ 332 (square pixels), 5 ~ 266. Overscan heights: 240 lines NTSC, 288 PAL;
 the safe area is about 200 / 240 lines (horizontally: the middle ~266 of 320 at divisor 4).
+PAL shows ~47 more lines: backgrounds, wipes and "off-screen" positions sized for NTSC leave a
+visible band there. PAL also has 50 fields per second: scale speeds and timers, and test both.
 
 ### VBlank interrupt
 
@@ -283,6 +320,16 @@ by the 68000 can overrun the frame; move that work to the GPU. Do the time-criti
 (restarting a GPU raster effect, the OP list fix-up): whatever runs before it delays it, and a
 delay that varies moves the effect down the screen for those frames (testing.md, "Timing bugs").
 
+The ISR has a budget: it must end before the display begins, and leave time to the main program.
+
+- If the ISR and the sound driver fill the field, the main program never runs: the game hangs
+  although the ISR still works. A late ISR also makes the next one late.
+- Order: picture fix-up first; sound and other long work last, after INT1/INT2 and with interrupts
+  allowed again (`move.w #$2000,sr`) and a "busy" flag; if it is still busy at the next VBlank,
+  skip that turn, never queue several.
+- Spread bulk copies over several fields. Remove per-frame work whose result is not visible.
+- Check it: field position at ISR entry and exit (testing.md).
+
 ## Object Processor
 
 The OP runs the list from OLP on every line between VDB and VDE and **writes back** into bitmap
@@ -302,6 +349,14 @@ STOP     stop object
 The two branches keep the OP off the list outside the display (less bus use, and the OP never
 reads a list the VBlank ISR is rebuilding). The limit is objects per line: every object costs OP
 time (header fetch + data) on each of its lines, all within one line period (~63.5 us NTSC).
+Every object is walked on EVERY line, visible or not: put groups of objects behind a branch
+object that skips them above and below their lines.
+
+**Changing a list the OP or the GPU may be reading**: a 68000 long write is two bus writes, and
+one half-changed LINK sends the OP into random memory; it then takes the whole bus (a freeze of a
+fraction of a second, or for ever). LINK = 0 does the same. Change links in the VBlank only, or
+make each change ONE 16-bit write: give all the possible targets the same address bits 3-10 (the
+same offset in a 2 KB block); only bits 11-21 then differ, all in the word at object + 2.
 
 Object fields (64-bit phrases, written as two longs, high long first):
 
@@ -337,7 +392,7 @@ phrase 2 (scaled): HSCALE 0-7, VSCALE 8-15, REMAINDER 16-23 (3.5 fixed point: 32
         move.l  #(IWIDTH>>4),(a0)+      ; phrase 1 high: IWIDTH bits 4-9
         move.l  #XPOS|(4<<12)|(1<<15)|(DWIDTH<<18)|((IWIDTH&15)<<28),(a0)+
         clr.l   (a0)+                   ; phrase 2
-        move.l  #(VSCALE<<16)|(VSCALE<<8)|HSCALE,(a0)+  ; remainder = vscale
+        move.l  #(REMAIN<<16)|(VSCALE<<8)|HSCALE,(a0)+  ; REMAIN = max(VSCALE,32)
         ; branch object (LINK = address): high long = LINK>>11
         ; low long = (((LINK>>3)&$ff)<<24)|(CC<<14)|(YPOS<<3)|3   (rmac: no precedence)
 ```
@@ -347,8 +402,10 @@ OP rules and bugs:
 - YPOS is in half-lines and must be even on a non-interlaced display. IWIDTH must be non-zero;
   image lines are whole phrases (pad with colour 0, transparent when TRANS is set).
 - Scaled bitmaps: HEIGHT = bitmap height - 1 (SoftRef V10); VSCALE above 7.0 fails (HSCALE goes
-  up to 7.1F); REMAINDER starts equal to VSCALE; no scaled objects in RGB24 (distorted unless
+  up to 7.1F); REMAINDER starts at the larger of VSCALE and 32 (1.0); no scaled objects in RGB24 (distorted unless
   HSCALE = 1.0).
+- INDEX (1-8 bpp) = first CLUT entry / 2; 4 bpp ignores its low bits (the palette starts at a
+  multiple of 16), 2 bpp also (multiple of 4).
 - RMW object followed by another bitmap on the same lines: its last pixel column can be corrupted.
   Pad it with transparent pixels or put an always-false branch object after it.
 - RELEASE (bit 48): set it for 1-8 bpp objects (lets other masters use the bus between fetches).
@@ -634,11 +691,33 @@ per-line loops, moving a loop from the 68000 to the DSP with a GO/STATUS handsha
 
 ## Testing and debugging
 
-Read [testing.md](testing.md) before testing or debugging a ROM: MAME (headless Lua probes,
-memory taps, traces, WAV/AVI capture), picture-by-picture regression tests, JagMCP (real console
-speed, 68000 profiles), Virtual Jaguar (3.x: headless runs, scripted pad input, RAM over GDB),
-timing bugs the pictures miss (VC logging), checking code ported from another CPU, SkunkBoard,
-diagnostic ROMs, black-screen checklist, audio checks without listening.
+Read [testing.md](testing.md) before testing or debugging a ROM. No single emulator is enough; each
+one shows what the others hide:
+
+| Tool | Shows | Hides |
+|------|-------|-------|
+| jagemu / jagrun (first choice) | console timing, bus starvation, random RAM at power-on, late ISRs, unset registers, some hardware bugs | misaligned bitmap objects |
+| JagMCP (slow) | cycle-faithful timing, OP/GPU deadlocks, boot through the BIOS | - |
+| Virtual Jaguar 3.x (fast) | misaligned objects; good for scripted game logic tests | timing, bus, random RAM |
+| MAME | instruction traces, memory taps, audio capture | timing, bus, hardware bugs |
+| Real console | the truth | why |
+
+testing.md also covers picture-by-picture regression tests, whole-game tests with an autopilot,
+timing bugs the pictures miss, checking code ported from another CPU, SkunkBoard, diagnostic
+ROMs, the black-screen checklist and audio checks without listening.
+
+## Before you finish
+
+1. The program assembles with no warning you cannot explain, linked with `-rq`; code sizes and
+   table sizes are asserted by the build.
+2. 68000 accesses to $F02000-$F07FFF / $F1A000-$F1FFFF are longs, no `clr`, no `-(an)` (rules 1, 9).
+3. Both RISCs are stopped at boot, OLP is written by the GPU, the list starts with the two branch
+   objects, every variable is set before it is read (rules 4, 7, 10).
+4. Every ISR acknowledges INT1 and writes INT2, and never waits for the GPU before that (rule 11).
+5. RISC wait loops read local RAM only; DSP external stores follow an external load.
+6. It ran in NTSC **and** PAL, from random RAM (`--dirty-start`), with `--audit` clean, and you LOOKED
+   at the pictures (an emulator that does not crash proves nothing).
+7. Say which of these checks you did not run, and that only the real console validates a ROM.
 
 ## References
 
@@ -648,4 +727,4 @@ diagnostic ROMs, black-screen checklist, audio checks without listening.
 - Atari developer kit: Appendix (FAQ, programming guidelines, development standards), Libraries
   (startup code, EEPROM library), Workshop (object list examples), MADMAC manual.
 - Jaguar Technical Reference Manual rev. 8 (2001): Blitter registers, Jerry, DSP, instruction set.
-- JagStudio: `JAGUAR.INC`, samples. MAME, JagMCP, Virtual Jaguar, BigPEmu. AtariAge Jaguar forum.
+- JagStudio: `JAGUAR.INC`, samples. jagemu (docs/cost-model.md: costs measured on silicon), MAME, JagMCP, Virtual Jaguar, BigPEmu. AtariAge Jaguar forum.

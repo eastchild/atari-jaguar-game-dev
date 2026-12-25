@@ -5,7 +5,7 @@ Companion to SKILL.md (rules, Hardware and Pipeline sections refer to it).
 Emulator speed says little: MAME models no bus contention, no DRAM page or ROM wait states and
 none of the RISC wait states (a program at 60 fps in MAME can run at half speed on the console;
 a 68000 program measured with half its time idle in MAME can lack time on the console). Measure
-on the console, or in JagMCP ([testing.md](testing.md)):
+on the console, in jagrun (`--advise`, `--timeline`) or in JagMCP ([testing.md](testing.md)):
 
 - **On-screen HUD** (a small bitmap object, debug build), refreshed every 60 VBlanks: game
   frames, drawn frames, % of the time the 68000 waits for the GPU, % of the time it is idle.
@@ -54,3 +54,17 @@ on the console, or in JagMCP ([testing.md](testing.md)):
   waits for GO != 0; the 68000 makes room and writes the new pointer then GO = 2. Write results
   that only matter at the end (state bytes) once at the end. Measured: one such loop, ~20% of the
   68000's time, gave +15% game speed.
+- **Costs measured on silicon** (jaguar-tools, docs/cost-model.md; quiet bus, 26.59 MHz ticks):
+
+  | Access | GPU (Tom) | DSP (Jerry) |
+  |--------|-----------|-------------|
+  | load from main RAM, until the value is there | 15 | 27 |
+  | store to main RAM, bus held | 4 | 13 |
+  | DRAM page change, extra | 2 | 2 |
+  | load a long from the cartridge | 23 | - |
+
+  Blitter, phrase mode, per long: main RAM to main RAM 5.6; main RAM to GPU RAM 2.6 through the
+  +$8000 window, 3.6 at its own address; to or from DSP RAM 13.8.
+- **Display cost**: the OP is served before the 68000 and the GPU. Large or scaled bitmaps,
+  overlapping layers and bitmaps read from ROM slow everything else down, in the display lines
+  only: heavy 68000 work goes to the VBlank or below the picture.
